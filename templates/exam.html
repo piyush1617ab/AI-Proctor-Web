@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Data Structures - Online Assessment</title>
+<link rel="stylesheet" href="/static/css/exam.css">
+</head>
+<body>
+<header>
+  <div><b>Data Structures &amp; Algorithms - Mid-Term Assessment</b></div>
+  <div>Time remaining: <b id="timer">45:00</b></div>
+</header>
+<div class="layout">
+  <main>
+    <div class="qhead">Question <span id="qnum">1</span> of <span id="qtotal">5</span></div>
+    <p id="qtext" class="qtext"></p>
+    <div id="options"></div>
+    <div class="nav">
+      <button id="prev" class="btn">Previous</button>
+      <button id="next" class="btn primary">Next</button>
+      <button id="submit" class="btn">Submit exam</button>
+    </div>
+  </main>
+  <aside>
+    <img id="cam" src="/video_feed" alt="Camera preview">
+    <table>
+      <tr><td>Proctoring</td><td id="p-state">-</td></tr>
+      <tr><td>Face</td><td id="p-face">-</td></tr>
+      <tr><td>Person</td><td id="p-person">-</td></tr>
+      <tr><td>Phone</td><td id="p-phone">-</td></tr>
+    </table>
+    <p class="note">Your camera is used with your permission and processed locally on this computer. Frames are not
+    uploaded or recorded. Alerts are indicators for review only and may be inaccurate.</p>
+  </aside>
+</div>
+<script src="/static/js/exam.js"></script>
+</body>
+</html>

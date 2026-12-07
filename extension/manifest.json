@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "AI Proctor Client",
+  "version": "1.0",
+  "description": "Thin client for the local AI Proctoring backend (session controls and status).",
+  "action": { "default_popup": "popup.html" },
+  "host_permissions": ["http://127.0.0.1:8000/*", "http://localhost:8000/*"],
+  "content_scripts": [{
+    "matches": ["http://127.0.0.1:8000/exam*", "http://localhost:8000/exam*"],
+    "js": ["content.js"],
+    "css": ["styles.css"]
+  }]
+}

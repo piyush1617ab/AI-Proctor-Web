@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Proctor Dashboard</title>
+<link rel="stylesheet" href="/static/css/dashboard.css">
+</head>
+<body>
+<header>
+  <div class="brand">AI PROCTORING</div>
+  <div>Session: <b id="sid">-</b></div>
+  <div><span id="dot" class="dot off"></span><span id="state">Inactive</span></div>
+  <div class="spacer"></div>
+  <div class="small">Backend: <span id="conn">connecting...</span></div>
+  <button id="startBtn" class="btn primary">Start session</button>
+  <button id="stopBtn" class="btn">Stop session</button>
+</header>
+<div id="error" class="error" hidden></div>
+<main>
+  <section class="panel">
+    <h2>Live camera</h2>
+    <img id="cam" src="/video_feed" alt="Live camera">
+  </section>
+  <section class="panel">
+    <h2>Current status</h2>
+    <table class="kv">
+      <tr><td>Person</td><td id="person">-</td></tr>
+      <tr><td>Face</td><td id="face">-</td></tr>
+      <tr><td>Phone</td><td id="phone">-</td></tr>
+      <tr><td>Book</td><td id="book">-</td></tr>
+      <tr><td>Head direction</td><td id="dir">-</td></tr>
+      <tr><td>Possible talking</td><td id="talk">-</td></tr>
+      <tr><td>FPS</td><td id="fps">-</td></tr>
+      <tr><td>Session duration</td><td id="dur">00:00:00</td></tr>
+      <tr><td>Events this session</td><td id="count">0</td></tr>
+      <tr><td>Latest event</td><td id="latest">-</td></tr>
+    </table>
+    <p class="small muted">Headphones / loose paper: not available with current pretrained model.</p>
+  </section>
+  <section class="panel wide">
+    <h2>Event log</h2>
+    <div class="scroll">
+      <table class="events">
+        <thead><tr><th>Time</th><th>Event</th><th>Severity</th><th>Details</th></tr></thead>
+        <tbody id="events"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<footer>Prototype. Events are indicators for human review and may be wrong. Processing is local; camera frames are not
+uploaded anywhere and nothing is recorded to disk. No microphone is used.</footer>
+<script src="/static/js/dashboard.js"></script>
+</body>
+</html>
