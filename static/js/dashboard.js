@@ -1,5 +1,6 @@
 const $ = id => document.getElementById(id);
 let startedAt = null;
+let currentSessionId = null;
 
 function setText(id, text, cls) { const el = $(id); el.textContent = text; el.className = cls || ""; }
 const yn = (v, yes, no, yesCls) => v === null || v === undefined ? ["-", ""] : v ? [yes, yesCls] : [no, "ok"];
@@ -15,7 +16,8 @@ function addEvent(e, fresh) {
 
 function render(s) {
   const active = s.session_active;
-  $("sid").textContent = s.session_id || "-";
+  currentSessionId = s.session_id || null;
+  $("sid").textContent = currentSessionId || "-";
   $("state").textContent = active ? "Active" : "Inactive";
   $("dot").className = "dot " + (active ? "on" : "off");
   startedAt = active ? s.started_at : null;
@@ -28,6 +30,17 @@ function render(s) {
   [t, c] = yn(s.possible_talking, "Yes", "No", "warn"); setText("talk", t, c);
   $("fps").textContent = active ? s.fps : "-";
   $("count").textContent = s.risk_event_count;
+  $("modeVal").textContent = s.mode || "-";
+
+  const score = s.trust_score;
+  const badge = $("trustBadge");
+  if (score !== undefined && score !== null) {
+    const cls = score >= 80 ? "good" : score >= 50 ? "warn" : "bad";
+    badge.textContent = `Trust: ${score}/100`;
+    badge.className = `trust-badge ${cls}`;
+    setText("trustScore", `${score}/100`, score >= 80 ? "ok" : score >= 50 ? "warn" : "bad");
+    setText("verdict", s.verdict || "-", score >= 80 ? "ok" : score >= 50 ? "warn" : "bad");
+  }
   const err = $("error");
   err.hidden = !s.error;
   if (s.error) err.textContent = s.error;
@@ -41,15 +54,31 @@ setInterval(() => {
 
 function showError(msg) { const el = $("error"); el.hidden = false; el.textContent = msg; }
 
-async function post(url) {
+async function post(url, body = null) {
   try {
-    const r = await fetch(url, { method: "POST" });
+    const opts = { method: "POST" };
+    if (body) {
+      opts.headers = { "Content-Type": "application/json" };
+      opts.body = JSON.stringify(body);
+    }
+    const r = await fetch(url, opts);
     const d = await r.json();
     if (!r.ok) showError(d.detail || "Request failed");
   } catch (e) { showError("Backend unavailable"); }
 }
-$("startBtn").onclick = () => post("/api/session/start");
+$("startBtn").onclick = () => post("/api/session/start", {
+  candidate_name: $("candidateInput").value.trim() || "Candidate",
+  mode: $("modeSelect").value
+});
 $("stopBtn").onclick = () => post("/api/session/stop");
+$("exportCsvBtn").onclick = () => {
+  if (!currentSessionId) return showError("No session available to export");
+  window.open(`/api/report/${encodeURIComponent(currentSessionId)}?format=csv`, "_blank");
+};
+$("exportMdBtn").onclick = () => {
+  if (!currentSessionId) return showError("No session available to export");
+  window.open(`/api/report/${encodeURIComponent(currentSessionId)}?format=markdown`, "_blank");
+};
 
 function connect() {
   const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);

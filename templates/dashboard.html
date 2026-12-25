@@ -10,10 +10,18 @@
   <div class="brand">AI PROCTORING</div>
   <div>Session: <b id="sid">-</b></div>
   <div><span id="dot" class="dot off"></span><span id="state">Inactive</span></div>
+  <div class="trust-badge" id="trustBadge">Trust: --/100</div>
   <div class="spacer"></div>
   <div class="small">Backend: <span id="conn">connecting...</span></div>
+  <input id="candidateInput" class="hdr-input" type="text" placeholder="Candidate name" value="Candidate">
+  <select id="modeSelect" class="hdr-select">
+    <option value="interview">Interview</option>
+    <option value="strict_exam">Strict Exam</option>
+  </select>
   <button id="startBtn" class="btn primary">Start session</button>
   <button id="stopBtn" class="btn">Stop session</button>
+  <button id="exportCsvBtn" class="btn">Export CSV</button>
+  <button id="exportMdBtn" class="btn">Export MD</button>
 </header>
 <div id="error" class="error" hidden></div>
 <main>
@@ -31,6 +39,9 @@
       <tr><td>Head direction</td><td id="dir">-</td></tr>
       <tr><td>Possible talking</td><td id="talk">-</td></tr>
       <tr><td>FPS</td><td id="fps">-</td></tr>
+      <tr><td>Trust score</td><td id="trustScore">-</td></tr>
+      <tr><td>Verdict</td><td id="verdict">-</td></tr>
+      <tr><td>Mode</td><td id="modeVal">-</td></tr>
       <tr><td>Session duration</td><td id="dur">00:00:00</td></tr>
       <tr><td>Events this session</td><td id="count">0</td></tr>
       <tr><td>Latest event</td><td id="latest">-</td></tr>
