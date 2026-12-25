@@ -26,6 +26,7 @@ BOOK_SECONDS = 1.5
 
 # Minimum gap between two events of the same type
 EVENT_COOLDOWN_SECONDS = 10.0
+BROWSER_EVENT_COOLDOWN_SECONDS = 5.0
 
 # Head direction (nose position ratios from landmarks; ~0.5 yaw / ~0.62 pitch when facing camera)
 YAW_LEFT, YAW_RIGHT = 0.36, 0.64
@@ -40,7 +41,26 @@ HEAD_MOVEMENT_WINDOW_SECONDS = 8.0
 HEAD_MOVEMENT_COUNT_THRESHOLD = 4
 
 SEVERITY = {
-    "NO_PERSON": "HIGH", "MULTIPLE_PERSONS": "HIGH", "PHONE_DETECTED": "HIGH",
-    "FACE_NOT_VISIBLE": "MEDIUM", "LOOKING_AWAY": "MEDIUM", "FREQUENT_HEAD_MOVEMENT": "MEDIUM",
-    "BOOK_DETECTED": "LOW", "POSSIBLE_TALKING": "LOW",
+    "NO_PERSON": "HIGH",
+    "MULTIPLE_PERSONS": "HIGH",
+    "PHONE_DETECTED": "HIGH",
+    "TAB_SWITCH": "HIGH",
+    "FULLSCREEN_EXIT": "HIGH",
+    "DEVTOOLS_OPEN": "HIGH",
+    "FACE_NOT_VISIBLE": "MEDIUM",
+    "LOOKING_AWAY": "MEDIUM",
+    "FREQUENT_HEAD_MOVEMENT": "MEDIUM",
+    "WINDOW_BLUR": "MEDIUM",
+    "CLIPBOARD_EVENT": "MEDIUM",
+    "BOOK_DETECTED": "LOW",
+    "POSSIBLE_TALKING": "LOW",
 }
+
+TRUST_SCORE_WEIGHTS = {
+    "HIGH": 15,
+    "MEDIUM": 7,
+    "LOW": 3,
+    "INFO": 0,
+}
+
+VALID_MODES = ("interview", "strict_exam")

@@ -3,16 +3,19 @@
 Run:  uvicorn app:app --reload
 """
 import asyncio
+import csv
+import io
 import logging
 import threading
 import time
+from collections import defaultdict
 from contextlib import asynccontextmanager
 
 import cv2
 import numpy as np
-from fastapi import FastAPI, HTTPException, WebSocket
+from fastapi import Body, FastAPI, HTTPException, Query, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -22,6 +25,7 @@ from detection.face_analyzer import FaceAnalyzer
 from detection.yolo_detector import YoloDetector
 from proctoring.event_manager import EventManager
 from proctoring.rules import Observation, RuleEngine
+from proctoring.scoring import compute_trust_score
 from proctoring.session import SessionManager
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -29,13 +33,29 @@ log = logging.getLogger("proctor")
 
 events = EventManager()
 session = SessionManager(events.max_session_number())
+_browser_cooldowns: dict[str, float] = defaultdict(lambda: float("-inf"))
+_browser_lock = threading.Lock()
 
 COLORS = {"person": (80, 170, 60), "cell phone": (50, 50, 220), "book": (30, 150, 230)}
+
+
+class SessionStartRequest(BaseModel):
+    candidate_name: str = "Candidate"
+    mode: str = "interview"
+
+
+class BrowserEventRequest(BaseModel):
+    event_type: str
+    details: str = ""
+    url: str = ""
+    source: str = "extension"
 
 
 class SessionResponse(BaseModel):
     ok: bool
     session_id: str | None = None
+    candidate_name: str = "Candidate"
+    mode: str = "interview"
     message: str = ""
 
 
@@ -62,10 +82,14 @@ class Pipeline:
         self.status = self.idle_status()
 
     def idle_status(self, error: str | None = None) -> dict:
-        return {"session_active": False, "session_id": session.session_id, "started_at": None,
+        sid = session.session_id
+        summary = compute_trust_score(events.all(sid) if sid else [], session.mode)
+        return {"session_active": False, "session_id": sid, "started_at": None,
+                "candidate_name": session.candidate_name, "mode": session.mode,
                 "person_count": None, "face_visible": None, "phone_detected": None, "book_detected": None,
                 "head_direction": None, "possible_talking": None,
-                "risk_event_count": self.event_count, "fps": 0.0, "error": error}
+                "risk_event_count": self.event_count, "trust_score": summary["score"],
+                "verdict": summary["verdict"], "fps": 0.0, "error": error}
 
     def load_models(self) -> None:
         if self.yolo is None:
@@ -122,12 +146,15 @@ class Pipeline:
                 fps = 0.9 * fps + 0.1 / dt if fps else 1.0 / max(dt, 1e-3)
                 self.jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
                 error = None
+                summary = compute_trust_score(events.all(sid), session.mode)
                 self.status = {
                     "session_active": True, "session_id": sid, "started_at": session.started_at,
+                    "candidate_name": session.candidate_name, "mode": session.mode,
                     "person_count": obs.person_count, "face_visible": face.visible,
                     "phone_detected": phone > 0, "book_detected": book > 0,
                     "head_direction": face.direction, "possible_talking": rules.possible_talking,
-                    "risk_event_count": self.event_count, "fps": round(fps, 1), "error": None,
+                    "risk_event_count": self.event_count, "trust_score": summary["score"],
+                    "verdict": summary["verdict"], "fps": round(fps, 1), "error": None,
                 }
             except Exception as exc:  # one bad frame must not kill the session
                 log.exception("Frame processing failed")
@@ -179,6 +206,11 @@ def dashboard_page():
     return FileResponse(config.BASE_DIR / "templates" / "dashboard.html")
 
 
+@app.get("/api/health")
+def api_health():
+    return {"ok": True, "version": "2.0.0", "session_active": session.active, "session_id": session.session_id}
+
+
 @app.get("/api/status")
 def api_status():
     return pipeline.status
@@ -189,26 +221,142 @@ def api_events(session_id: str | None = None):
     return events.all(session_id)
 
 
+@app.post("/api/browser-event")
+def api_browser_event(payload: BrowserEventRequest):
+    if not session.active or not session.session_id:
+        return {"ok": False, "logged": False, "message": "No active proctoring session"}
+    etype = payload.event_type.strip().upper()
+    if etype not in config.SEVERITY:
+        raise HTTPException(status_code=400, detail=f"Unsupported browser event_type: {etype}")
+    now = time.monotonic()
+    with _browser_lock:
+        if now - _browser_cooldowns[etype] < config.BROWSER_EVENT_COOLDOWN_SECONDS:
+            return {"ok": True, "logged": False, "message": "Debounced by cooldown"}
+        _browser_cooldowns[etype] = now
+    detail = payload.details.strip() or f"Browser telemetry ({payload.source})"
+    if payload.url:
+        detail = f"{detail} [{payload.url[:80]}]"
+    ev = events.add(session.session_id, etype, 1.0, detail)
+    pipeline.event_count += 1
+    summary = compute_trust_score(events.all(session.session_id), session.mode)
+    pipeline.status = {
+        **pipeline.status,
+        "risk_event_count": pipeline.event_count,
+        "trust_score": summary["score"],
+        "verdict": summary["verdict"],
+    }
+    return {"ok": True, "logged": True, "event": ev, "trust_score": summary["score"], "verdict": summary["verdict"]}
+
+
+@app.get("/api/sessions")
+def api_sessions():
+    grouped: dict[str, list[dict]] = defaultdict(list)
+    for ev in events.all():
+        sid = ev.get("session_id")
+        if sid:
+            grouped[sid].append(ev)
+    out = []
+    for sid in sorted(grouped.keys(), reverse=True):
+        evs = grouped[sid]
+        summary = compute_trust_score(evs, session.mode if sid == session.session_id else "interview")
+        out.append({
+            "session_id": sid,
+            "event_count": len(evs),
+            "trust_score": summary["score"],
+            "verdict": summary["verdict"],
+            "counts": summary["counts"],
+            "first_event": evs[0].get("timestamp"),
+            "last_event": evs[-1].get("timestamp"),
+        })
+    return out
+
+
+@app.get("/api/report/{session_id}")
+def api_report(session_id: str, format: str = Query("json", pattern="^(json|csv|markdown)$")):
+    evs = events.all(session_id)
+    if not evs and session_id != session.session_id:
+        raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
+    mode = session.mode if session_id == session.session_id else "interview"
+    candidate = session.candidate_name if session_id == session.session_id else "Candidate"
+    summary = compute_trust_score(evs, mode)
+    report = {
+        "session_id": session_id,
+        "candidate_name": candidate,
+        "mode": mode,
+        "trust_score": summary["score"],
+        "verdict": summary["verdict"],
+        "severity_counts": summary["counts"],
+        "event_breakdown": summary["breakdown"],
+        "total_events": summary["total_events"],
+        "events": evs,
+    }
+    if format == "json":
+        return report
+    if format == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["session_id", "timestamp", "event_type", "severity", "confidence", "details"])
+        for e in evs:
+            writer.writerow([e.get("session_id"), e.get("timestamp"), e.get("event_type"),
+                             e.get("severity"), e.get("confidence"), e.get("details")])
+        return PlainTextResponse(
+            buf.getvalue(),
+            media_type="text/csv",
+            headers={"Content-Disposition": f'attachment; filename="{session_id}_report.csv"'},
+        )
+    lines = [
+        f"# Interview Proctoring Report: {session_id}",
+        f"- **Candidate:** {candidate}",
+        f"- **Mode:** {mode}",
+        f"- **Trust Score:** {summary['score']}/100 ({summary['verdict']})",
+        f"- **Total Events:** {summary['total_events']} (HIGH: {summary['counts']['HIGH']}, MEDIUM: {summary['counts']['MEDIUM']}, LOW: {summary['counts']['LOW']})",
+        "",
+        "| Timestamp | Event | Severity | Confidence | Details |",
+        "|---|---|---|---|---|",
+    ]
+    for e in evs:
+        lines.append(f"| {e.get('timestamp')} | {e.get('event_type')} | {e.get('severity')} | {e.get('confidence')} | {e.get('details')} |")
+    return PlainTextResponse(
+        "\n".join(lines) + "\n",
+        media_type="text/markdown",
+        headers={"Content-Disposition": f'attachment; filename="{session_id}_report.md"'},
+    )
+
+
 @app.post("/api/session/start", response_model=SessionResponse)
-def start_session():
+def start_session(req: SessionStartRequest | None = Body(default=None)):
     if session.active:
-        return SessionResponse(ok=True, session_id=session.session_id, message="Session already active")
+        return SessionResponse(
+            ok=True, session_id=session.session_id,
+            candidate_name=session.candidate_name, mode=session.mode,
+            message="Session already active",
+        )
+    cname = req.candidate_name if req else "Candidate"
+    mode = req.mode if req else "interview"
     try:
-        sid = session.start()
+        sid = session.start(candidate_name=cname, mode=mode)
+        with _browser_lock:
+            _browser_cooldowns.clear()
         pipeline.start(sid)
     except Exception as exc:
         session.stop()
         log.error("Could not start session: %s", exc)
         raise HTTPException(status_code=500, detail=str(exc))
-    return SessionResponse(ok=True, session_id=sid, message="Session started")
+    return SessionResponse(
+        ok=True, session_id=sid,
+        candidate_name=session.candidate_name, mode=session.mode,
+        message="Session started",
+    )
 
 
 @app.post("/api/session/stop", response_model=SessionResponse)
 def stop_session():
     sid = session.session_id
+    cname = session.candidate_name
+    mode = session.mode
     session.stop()
     pipeline.stop()
-    return SessionResponse(ok=True, session_id=sid, message="Session stopped")
+    return SessionResponse(ok=True, session_id=sid, candidate_name=cname, mode=mode, message="Session stopped")
 
 
 @app.get("/video_feed")
