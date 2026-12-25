@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>AI Proctor Live Panel</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="sidepanel">
+  <header class="sp-header">
+    <div>
+      <h2>AI PROCTOR LIVE</h2>
+      <div id="spConn" class="sub">Connecting...</div>
+    </div>
+    <span id="spScore" class="score-pill">--/100</span>
+  </header>
+
+  <section class="sp-card">
+    <img id="spCam" class="sp-cam" src="http://127.0.0.1:8000/video_feed" alt="Live proctoring feed">
+  </section>
+
+  <section class="sp-card">
+    <div class="field-row">
+      <input id="spCandidate" type="text" placeholder="Candidate name" value="Candidate">
+      <select id="spMode">
+        <option value="interview">Interview</option>
+        <option value="strict_exam">Strict Exam</option>
+      </select>
+    </div>
+    <div class="btn-row">
+      <button id="spToggle" class="btn-primary">Start Session</button>
+      <button id="spExport" class="btn-secondary">Export Report</button>
+    </div>
+    <div id="spMsg" class="msg"></div>
+  </section>
+
+  <section class="sp-card">
+    <div class="sp-grid">
+      <div><span>Session</span><strong id="spSid">-</strong></div>
+      <div><span>Verdict</span><strong id="spVerdict">-</strong></div>
+      <div><span>Person</span><strong id="spPerson">-</strong></div>
+      <div><span>Face</span><strong id="spFace">-</strong></div>
+      <div><span>Head</span><strong id="spHead">-</strong></div>
+      <div><span>Phone</span><strong id="spPhone">-</strong></div>
+    </div>
+  </section>
+
+  <section class="sp-card sp-events-card">
+    <div class="sp-events-title">Live Integrity Events (<span id="spCount">0</span>)</div>
+    <ul id="spEvents" class="sp-events"></ul>
+  </section>
+
+  <script src="sidepanel.js"></script>
+</body>
+</html>

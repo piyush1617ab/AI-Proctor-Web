@@ -1,7 +1,27 @@
 <!DOCTYPE html>
-<html><head><meta charset="utf-8"><link rel="stylesheet" href="styles.css"></head>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>AI Proctor</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
 <body class="popup">
-  <h3>AI PROCTOR</h3>
+  <div class="popup-header">
+    <div>
+      <h3>AI PROCTOR</h3>
+      <div class="sub">Interview &amp; Exam Guard</div>
+    </div>
+    <span id="scoreBadge" class="score-pill">--/100</span>
+  </div>
+
+  <div class="field-row">
+    <input id="candidateName" type="text" placeholder="Candidate name" value="Candidate">
+    <select id="modeSelect">
+      <option value="interview">Interview</option>
+      <option value="strict_exam">Strict Exam</option>
+    </select>
+  </div>
+
   <table>
     <tr><td>Backend</td><td id="backend">-</td></tr>
     <tr><td>Session</td><td id="sid">-</td></tr>
@@ -11,7 +31,20 @@
     <tr><td>Phone</td><td id="phone">-</td></tr>
     <tr><td>Warnings</td><td id="warn">-</td></tr>
   </table>
+
   <div id="msg" class="msg"></div>
-  <button id="toggle">Start Proctoring</button>
+
+  <button id="toggle" class="btn-primary">Start Proctoring</button>
+  <div class="btn-row">
+    <button id="openPanel" class="btn-secondary">Live Side Panel</button>
+    <button id="openDash" class="btn-secondary">Dashboard</button>
+  </div>
+
+  <label class="toggle-row">
+    <input id="overlayToggle" type="checkbox" checked>
+    <span>Show status pill on interview/exam tabs</span>
+  </label>
+
   <script src="popup.js"></script>
-</body></html>
+</body>
+</html>
