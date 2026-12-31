@@ -20,6 +20,8 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt httpx pytest
       - name: Run unit and API tests
-        run: pytest -v tests/test_proctoring.py
+        run: python -m pytest -v tests/test_proctoring.py
+      - name: Run extension tests
+        run: node --test tests/popup.test.cjs tests/content.test.cjs
       - name: Validate Chrome extension manifest
         run: python -c "import json; m=json.load(open('extension/manifest.json')); assert m['manifest_version']==3"
