@@ -14,8 +14,11 @@ class SessionManager:
         self.candidate_name: str = "Candidate"
         self.mode: str = "interview"
 
-    def start(self, candidate_name: str | None = None, mode: str = "interview") -> str:
-        self.counter += 1
+    def start(self, candidate_name: str | None = None, mode: str = "interview",
+              *, reserved_number: int | None = None) -> str:
+        if reserved_number is not None and reserved_number <= self.counter:
+            raise ValueError("Session numbers must increase")
+        self.counter = reserved_number if reserved_number is not None else self.counter + 1
         self.session_id = f"PROCTOR-{self.counter:03d}"
         self.started_at = time.time()
         self.candidate_name = (candidate_name or "Candidate").strip() or "Candidate"

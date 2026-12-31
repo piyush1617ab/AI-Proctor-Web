@@ -1,21 +1,9 @@
-// Universal AI Proctor content script: renders non-intrusive status pill & captures page telemetry.
+// Local demo only. Bind each signal to the last observed active session.
 (() => {
   if (window.__aiProctorInjected) return;
   window.__aiProctorInjected = true;
 
-  const INTERVIEW_HOSTS = [
-    "meet.google.com",
-    "zoom.us",
-    "teams.microsoft.com",
-    "hackerrank.com",
-    "leetcode.com",
-    "codesignal.com",
-    "coderpad.io",
-    "127.0.0.1",
-    "localhost"
-  ];
-
-  const isInterviewHost = INTERVIEW_HOSTS.some((h) => location.hostname.includes(h));
+  let sessionId = null;
   const panel = document.createElement("div");
   panel.id = "ai-proctor-panel";
   panel.style.display = "none";
@@ -30,9 +18,10 @@
       const showOverlay = resp?.config?.showOverlay !== false;
       const s = resp?.status;
       sessionActive = Boolean(s?.session_active);
+      sessionId = sessionActive ? s.session_id : null;
       currentMode = s?.mode || resp?.config?.mode || "interview";
 
-      if (!showOverlay || (!sessionActive && !isInterviewHost)) {
+      if (!showOverlay) {
         panel.style.display = "none";
         return;
       }
@@ -54,39 +43,38 @@
       panel.className = score >= 80 ? "proctor-active" : score >= 50 ? "proctor-warn" : "proctor-bad";
       panel.textContent = `Proctor ON | Trust ${score}/100 | Face ${face} | Alerts ${s.risk_event_count ?? 0}`;
     } catch {
+      sessionId = null;
       panel.style.display = "none";
     }
   }
 
-  document.addEventListener("visibilitychange", async () => {
-    if (document.hidden && sessionActive) {
-      await chrome.runtime.sendMessage({
-        type: "BROWSER_EVENT",
-        eventType: "TAB_SWITCH",
-        details: `Page hidden on ${location.hostname}`
-      });
-    }
+  function report(eventType) {
+    if (!sessionId) return;
+    chrome.runtime.sendMessage({ type: "BROWSER_EVENT", eventType, sessionId });
+  }
+
+  // Give a paired visibility change one turn to supersede blur on this page.
+  let pendingBlur;
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) return;
+    clearTimeout(pendingBlur);
+    report("TAB_SWITCH");
   });
-
-  const handleClipboard = async (action) => {
-    if (!sessionActive || currentMode !== "strict_exam") return;
-    await chrome.runtime.sendMessage({
-      type: "BROWSER_EVENT",
-      eventType: "CLIPBOARD_EVENT",
-      details: `Clipboard ${action} detected in Strict Exam mode on ${location.hostname}`
-    });
-  };
-  document.addEventListener("copy", () => handleClipboard("copy"));
-  document.addEventListener("paste", () => handleClipboard("paste"));
-
-  document.addEventListener("fullscreenchange", async () => {
-    if (!document.fullscreenElement && sessionActive && currentMode === "strict_exam") {
-      await chrome.runtime.sendMessage({
-        type: "BROWSER_EVENT",
-        eventType: "FULLSCREEN_EXIT",
-        details: `Exited fullscreen during Strict Exam mode on ${location.hostname}`
-      });
-    }
+  window.addEventListener("blur", () => {
+    if (document.hidden || !sessionId) return;
+    const sid = sessionId;
+    clearTimeout(pendingBlur);
+    pendingBlur = setTimeout(() => {
+      if (sessionId === sid && !document.hidden) report("WINDOW_BLUR");
+    }, 0);
+  });
+  function handleClipboard() {
+    if (currentMode === "strict_exam") report("CLIPBOARD_EVENT");
+  }
+  document.addEventListener("copy", handleClipboard);
+  document.addEventListener("paste", handleClipboard);
+  document.addEventListener("fullscreenchange", () => {
+    if (!document.fullscreenElement && currentMode === "strict_exam") report("FULLSCREEN_EXIT");
   });
 
   update();

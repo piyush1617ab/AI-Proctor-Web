@@ -5,8 +5,7 @@ async function getConfig() {
     apiUrl: DEFAULT_API,
     sessionActive: false,
     mode: "interview",
-    showOverlay: true,
-    lastStatus: null
+    showOverlay: true
   });
   return data;
 }
@@ -23,7 +22,6 @@ async function syncBackendStatus() {
     await chrome.storage.local.set({
       sessionActive: active,
       mode: status.mode || cfg.mode,
-      lastStatus: status,
       backendConnected: true
     });
 
@@ -44,7 +42,7 @@ async function syncBackendStatus() {
   }
 }
 
-async function reportBrowserEvent(eventType, details, url = "") {
+async function reportBrowserEvent(eventType, sessionId) {
   const cfg = await getConfig();
   if (!cfg.sessionActive) return { ok: false, logged: false };
   try {
@@ -53,9 +51,7 @@ async function reportBrowserEvent(eventType, details, url = "") {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         event_type: eventType,
-        details,
-        url,
-        source: "chrome-extension"
+        session_id: sessionId
       })
     });
     if (!res.ok) return { ok: false, logged: false };
@@ -65,7 +61,7 @@ async function reportBrowserEvent(eventType, details, url = "") {
         type: "basic",
         iconUrl: "icons/icon-128.png",
         title: `AI Proctor Alert: ${eventType}`,
-        message: details
+        message: result.event.details
       });
     }
     await syncBackendStatus();
@@ -102,25 +98,6 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 });
 
-chrome.tabs.onActivated.addListener(async (activeInfo) => {
-  const cfg = await getConfig();
-  if (!cfg.sessionActive) return;
-  try {
-    const tab = await chrome.tabs.get(activeInfo.tabId);
-    const title = tab?.title || "another tab";
-    await reportBrowserEvent("TAB_SWITCH", `Switched active tab to "${title}"`, tab?.url || "");
-  } catch {
-    await reportBrowserEvent("TAB_SWITCH", "Switched active browser tab", "");
-  }
-});
-
-chrome.windows.onFocusChanged.addListener(async (windowId) => {
-  if (windowId !== chrome.windows.WINDOW_ID_NONE) return;
-  const cfg = await getConfig();
-  if (!cfg.sessionActive) return;
-  await reportBrowserEvent("WINDOW_BLUR", "Browser window lost focus during active session", "");
-});
-
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   (async () => {
     if (message?.type === "GET_STATUS") {
@@ -130,11 +107,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return;
     }
     if (message?.type === "BROWSER_EVENT") {
-      const res = await reportBrowserEvent(
-        message.eventType,
-        message.details || "Browser activity detected",
-        sender?.tab?.url || message.url || ""
-      );
+      const res = await reportBrowserEvent(message.eventType, message.sessionId);
       sendResponse(res);
       return;
     }

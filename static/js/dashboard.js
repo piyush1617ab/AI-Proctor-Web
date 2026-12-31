@@ -8,8 +8,13 @@ const yn = (v, yes, no, yesCls) => v === null || v === undefined ? ["-", ""] : v
 function addEvent(e, fresh) {
   const tr = document.createElement("tr");
   if (fresh) tr.className = "fresh";
-  tr.innerHTML = `<td>${e.timestamp.slice(11)}</td><td>${e.event_type}</td>` +
-    `<td><span class="sev sev-${e.severity}">${e.severity}</span></td><td>${e.details}</td>`;
+  tr.insertCell().textContent = e.timestamp.slice(11);
+  tr.insertCell().textContent = e.event_type;
+  const badge = document.createElement("span");
+  badge.className = "sev sev-" + e.severity;
+  badge.textContent = e.severity;
+  tr.insertCell().appendChild(badge);
+  tr.insertCell().textContent = e.details;
   $("events").prepend(tr);
   $("latest").textContent = `${e.timestamp.slice(11)} ${e.event_type}`;
 }

@@ -1,6 +1,10 @@
 const API = "http://127.0.0.1:8000";
 const $ = (id) => document.getElementById(id);
 let active = false;
+let pending = false;
+let busy = false;
+let revision = 0;
+$("toggle").disabled = true;
 
 function updateScoreBadge(score) {
   const el = $("scoreBadge");
@@ -15,24 +19,28 @@ function updateScoreBadge(score) {
 
 async function loadPrefs() {
   const prefs = await chrome.storage.local.get({
-    candidateName: "Candidate",
     mode: "interview",
     showOverlay: true
   });
-  $("candidateName").value = prefs.candidateName;
   $("modeSelect").value = prefs.mode;
   $("overlayToggle").checked = prefs.showOverlay;
 }
 
 async function refresh() {
+  if (busy) return;
+  const request = ++revision;
   try {
     const res = await fetch(`${API}/api/status`);
+    if (!res.ok) throw new Error("Status unavailable");
     const s = await res.json();
+    if (request !== revision) return;
+    pending = Boolean(s.shutdown_pending);
     active = Boolean(s.session_active);
     $("backend").textContent = "● Connected";
     $("backend").className = "status-ok";
     $("sid").textContent = s.session_id || "-";
-    $("state").textContent = active ? `ACTIVE (${s.mode || "interview"})` : "Stopped";
+    $("state").textContent = s.monitoring_failed ? "Monitoring failed"
+      : pending ? "Shutdown pending" : active ? `ACTIVE (${s.mode || "interview"})` : "Stopped";
     $("face").textContent = s.face_visible === null ? "-" : s.face_visible ? "✓ Visible" : "✗ Not visible";
     $("person").textContent = s.person_count ?? "-";
     $("phone").textContent = s.phone_detected === null ? "-" : s.phone_detected ? "Detected" : "None";
@@ -41,12 +49,13 @@ async function refresh() {
     updateScoreBadge(s.trust_score);
 
     const btn = $("toggle");
-    btn.textContent = active ? "Stop Proctoring" : "Start Proctoring";
-    btn.className = active ? "btn-danger" : "btn-primary";
+    btn.textContent = pending ? "Retry Stop" : active ? "Stop Proctoring" : "Start Proctoring";
+    btn.className = active || pending ? "btn-danger" : "btn-primary";
     btn.disabled = false;
-    $("candidateName").disabled = active;
-    $("modeSelect").disabled = active;
+    $("candidateName").disabled = active || pending;
+    $("modeSelect").disabled = active || pending;
   } catch {
+    if (request !== revision) return;
     $("backend").textContent = "○ Not reachable";
     $("backend").className = "status-bad";
     $("msg").textContent = "Start backend: uvicorn app:app --reload";
@@ -56,9 +65,14 @@ async function refresh() {
 }
 
 $("toggle").onclick = async () => {
+  if (busy) return;
+  busy = true;
+  ++revision;
+  $("toggle").disabled = true;
+  const stopping = active || pending;
   try {
-    const url = `${API}/api/session/${active ? "stop" : "start"}`;
-    const opts = active
+    const url = `${API}/api/session/${stopping ? "stop" : "start"}`;
+    const opts = stopping
       ? { method: "POST" }
       : {
           method: "POST",
@@ -74,6 +88,7 @@ $("toggle").onclick = async () => {
   } catch {
     $("msg").textContent = "Backend unavailable";
   }
+  busy = false;
   await refresh();
 };
 
@@ -87,10 +102,6 @@ $("openPanel").onclick = async () => {
 
 $("openDash").onclick = async () => {
   await chrome.tabs.create({ url: `${API}/dashboard` });
-};
-
-$("candidateName").onchange = async () => {
-  await chrome.storage.local.set({ candidateName: $("candidateName").value });
 };
 
 $("modeSelect").onchange = async () => {

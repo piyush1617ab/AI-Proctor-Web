@@ -5,3 +5,7 @@ models/*.pt
 models/*.task
 data/events.json
 data/*.corrupt.json
+data/events.tmp
+data/events.counter
+data/events.json.*.tmp
+data/events.counter.*.tmp

@@ -4,6 +4,7 @@ Run:  uvicorn app:app --reload
 """
 import asyncio
 import csv
+from copy import copy
 import io
 import logging
 import threading
@@ -14,16 +15,12 @@ from contextlib import asynccontextmanager
 import cv2
 import numpy as np
 from fastapi import Body, FastAPI, HTTPException, Query, WebSocket
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import config
-from detection.camera import Camera
-from detection.face_analyzer import FaceAnalyzer
-from detection.yolo_detector import YoloDetector
-from proctoring.event_manager import EventManager
+from proctoring.event_manager import EventManager, StorageError
 from proctoring.rules import Observation, RuleEngine
 from proctoring.scoring import compute_trust_score
 from proctoring.session import SessionManager
@@ -31,10 +28,17 @@ from proctoring.session import SessionManager
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("proctor")
 
-events = EventManager()
-session = SessionManager(events.max_session_number())
+events: EventManager
+session = SessionManager()
 _browser_cooldowns: dict[str, float] = defaultdict(lambda: float("-inf"))
-_browser_lock = threading.Lock()
+_session_lock = threading.Lock()
+
+BROWSER_EVENTS = {
+    "TAB_SWITCH": "Demo page became hidden",
+    "WINDOW_BLUR": "Demo window lost focus",
+    "CLIPBOARD_EVENT": "Copy or paste on demo page",
+    "FULLSCREEN_EXIT": "Demo page exited fullscreen",
+}
 
 COLORS = {"person": (80, 170, 60), "cell phone": (50, 50, 220), "book": (30, 150, 230)}
 
@@ -46,9 +50,7 @@ class SessionStartRequest(BaseModel):
 
 class BrowserEventRequest(BaseModel):
     event_type: str
-    details: str = ""
-    url: str = ""
-    source: str = "extension"
+    session_id: str | None = None
 
 
 class SessionResponse(BaseModel):
@@ -74,59 +76,138 @@ class Pipeline:
     def __init__(self):
         self.yolo = None
         self.face = None
-        self.camera: Camera | None = None
+        self.camera = None
         self.thread: threading.Thread | None = None
         self.stop_flag = threading.Event()
         self.jpeg: bytes | None = None
-        self.event_count = 0
+        self._status_lock = threading.Lock()
         self.status = self.idle_status()
 
     def idle_status(self, error: str | None = None) -> dict:
         sid = session.session_id
         summary = compute_trust_score(events.all(sid) if sid else [], session.mode)
-        return {"session_active": False, "session_id": sid, "started_at": None,
+        return {"session_active": False, "shutdown_pending": False, "monitoring_failed": False,
+                "session_id": sid, "started_at": None,
                 "candidate_name": session.candidate_name, "mode": session.mode,
                 "person_count": None, "face_visible": None, "phone_detected": None, "book_detected": None,
                 "head_direction": None, "possible_talking": None,
-                "risk_event_count": self.event_count, "trust_score": summary["score"],
+                "risk_event_count": summary["total_events"], "trust_score": summary["score"],
                 "verdict": summary["verdict"], "fps": 0.0, "error": error}
+
+    def record_event(self, sid, etype, confidence, details):
+        event, summary = events.add_with_summary(sid, etype, confidence, details, mode=session.mode)
+        # Disk writes are serialized by EventManager. Publication can arrive out of order.
+        with self._status_lock:
+            if summary["total_events"] > self.status["risk_event_count"]:
+                self.status = {**self.status, "risk_event_count": summary["total_events"],
+                               "trust_score": summary["score"], "verdict": summary["verdict"]}
+        return event, summary
+
+    def _publish_frame(self, *, jpeg=None, **fields):
+        with self._status_lock:
+            if self.stop_flag.is_set():
+                return
+            if jpeg is not None:
+                self.jpeg = jpeg
+            self.status = {**self.status, **fields}
 
     def load_models(self) -> None:
         if self.yolo is None:
+            from detection.yolo_detector import YoloDetector
             self.yolo = YoloDetector()
         if self.face is None:
+            from detection.face_analyzer import FaceAnalyzer
             self.face = FaceAnalyzer()
+
+    @staticmethod
+    def _make_camera():
+        from detection.camera import Camera
+        return Camera()
 
     def start(self, sid: str) -> None:
         self.load_models()
-        cam = Camera()
-        cam.open()
-        self.camera = cam
-        self.event_count = 0
-        self.stop_flag.clear()
-        self.thread = threading.Thread(target=self._run, args=(sid,), daemon=True)
-        self.thread.start()
+        cam = self._make_camera()
+        try:
+            cam.open()
+            self.camera = cam
+            self.stop_flag.clear()
+            self.status = {**self.idle_status(), "session_active": True,
+                           "started_at": session.started_at}
+            self.thread = threading.Thread(target=self._run, args=(sid,), daemon=True)
+            self.thread.start()
+        except Exception:
+            self.camera = self.thread = None
+            cam.release()
+            raise
 
-    def stop(self) -> None:
+    def stop(self) -> bool:
         self.stop_flag.set()
+        self.jpeg = None
         if self.thread:
             self.thread.join(timeout=3)
+            if self.thread.is_alive():
+                self._pending("Shutdown pending. Retry stop.")
+                return False
         if self.camera:
-            self.camera.release()
+            try:
+                self.camera.release()
+            except Exception:
+                self._pending("Camera release failed. Retry stop.")
+                return False
         self.camera, self.thread, self.jpeg = None, None, None
+        self.status = {**self.status, "session_active": False, "started_at": None,
+                       "shutdown_pending": False, "monitoring_failed": False, "error": None}
         self.status = self.idle_status()
+        return True
+
+    def _pending(self, message: str, *, failed: bool = False) -> None:
+        with self._status_lock:
+            self.jpeg = None
+            self.status = {**self.status, "session_active": False, "started_at": None,
+                       "shutdown_pending": True, "monitoring_failed": failed,
+                       "fps": 0.0, "error": message, "face_visible": None,
+                       "person_count": None, "phone_detected": None, "book_detected": None,
+                       "head_direction": None, "possible_talking": None}
 
     def _run(self, sid: str) -> None:
+        try:
+            self._process_frames(sid)
+        except Exception as exc:
+            log.error("Monitoring worker failed (%s)", type(exc).__name__)
+            # Stop holds the session lock while joining. Let it take over cleanup.
+            while not self.stop_flag.is_set():
+                if not _session_lock.acquire(timeout=0.05):
+                    continue
+                try:
+                    if self.stop_flag.is_set() or session.session_id != sid:
+                        return
+                    session.stop()
+                    self.stop_flag.set()
+                    self._pending("Monitoring failed. Finish stopping before restart.", failed=True)
+                finally:
+                    _session_lock.release()
+                # Stop joins this worker before touching the camera.
+                try:
+                    self.camera.release()
+                    self.camera = None
+                except Exception:
+                    log.error("Camera release pending after worker failure")
+                return
+
+    def _process_frames(self, sid: str) -> None:
         rules = RuleEngine()
         dets, n, fps, error = [], 0, 0.0, None
         t_prev = time.monotonic()
         while not self.stop_flag.is_set():
             frame = self.camera.read()
+            if self.stop_flag.is_set():
+                break
             if frame is None:
                 if self.camera.failures > 100:
-                    error = "Camera stopped returning frames"
-                time.sleep(0.05)
-                self.status = {**self.status, "error": error}
+                    raise RuntimeError("Camera stopped returning frames")
+                if self.stop_flag.wait(0.05):
+                    break
+                self._publish_frame(error=error)
                 continue
             try:
                 now = time.monotonic()
@@ -138,28 +219,25 @@ class Pipeline:
                 book = max((d.conf for d in dets if d.label == "book"), default=0.0)
                 obs = Observation(len(persons), face.visible, face.direction, face.mouth_ratio, phone, book)
                 for etype, conf, details in rules.update(now, obs):
-                    events.add(sid, etype, conf, details)
-                    self.event_count += 1
+                    if self.stop_flag.is_set():
+                        return
+                    self.record_event(sid, etype, conf, details)
                 self._draw(frame, dets, face)
                 dt = now - t_prev
                 t_prev = now
                 fps = 0.9 * fps + 0.1 / dt if fps else 1.0 / max(dt, 1e-3)
-                self.jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+                jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
                 error = None
-                summary = compute_trust_score(events.all(sid), session.mode)
-                self.status = {
-                    "session_active": True, "session_id": sid, "started_at": session.started_at,
-                    "candidate_name": session.candidate_name, "mode": session.mode,
-                    "person_count": obs.person_count, "face_visible": face.visible,
-                    "phone_detected": phone > 0, "book_detected": book > 0,
-                    "head_direction": face.direction, "possible_talking": rules.possible_talking,
-                    "risk_event_count": self.event_count, "trust_score": summary["score"],
-                    "verdict": summary["verdict"], "fps": round(fps, 1), "error": None,
-                }
+                self._publish_frame(
+                    jpeg=jpeg, person_count=obs.person_count, face_visible=face.visible,
+                    phone_detected=phone > 0, book_detected=book > 0,
+                    head_direction=face.direction, possible_talking=rules.possible_talking,
+                    fps=round(fps, 1), error=None,
+                )
             except Exception as exc:  # one bad frame must not kill the session
                 log.exception("Frame processing failed")
                 error = f"Frame processing error: {exc}"
-                self.status = {**self.status, "error": error}
+                self._publish_frame(error=error)
             n += 1
 
     @staticmethod
@@ -177,18 +255,32 @@ class Pipeline:
         cv2.putText(frame, label, (8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1, cv2.LINE_AA)
 
 
-pipeline = Pipeline()
+pipeline: Pipeline
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    yield
-    pipeline.stop()
+    global events, session, pipeline
+    events = EventManager()
+    session = SessionManager(events.max_session_number())
+    pipeline = Pipeline()
+    _browser_cooldowns.clear()
+    try:
+        yield
+    finally:
+        session.stop()
+        if not pipeline.stop():
+            log.error("Worker still running at shutdown")
 
 
 app = FastAPI(title="AI Proctoring System", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 app.mount("/static", StaticFiles(directory=config.BASE_DIR / "static"), name="static")
+
+
+@app.exception_handler(StorageError)
+@app.exception_handler(OSError)
+async def storage_unavailable(request, exc):
+    return JSONResponse({"detail": "Local I/O unavailable"}, status_code=503)
 
 
 @app.get("/")
@@ -223,28 +315,25 @@ def api_events(session_id: str | None = None):
 
 @app.post("/api/browser-event")
 def api_browser_event(payload: BrowserEventRequest):
+    with _session_lock:
+        return _api_browser_event(payload)
+
+
+def _api_browser_event(payload):
     if not session.active or not session.session_id:
         return {"ok": False, "logged": False, "message": "No active proctoring session"}
     etype = payload.event_type.strip().upper()
-    if etype not in config.SEVERITY:
-        raise HTTPException(status_code=400, detail=f"Unsupported browser event_type: {etype}")
+    if payload.session_id != session.session_id:
+        raise HTTPException(status_code=409, detail="Session mismatch")
+    if etype not in BROWSER_EVENTS:
+        raise HTTPException(status_code=400, detail="Unsupported browser event")
+    if session.mode != "strict_exam" and etype in {"CLIPBOARD_EVENT", "FULLSCREEN_EXIT"}:
+        raise HTTPException(status_code=400, detail="Strict exam event only")
     now = time.monotonic()
-    with _browser_lock:
-        if now - _browser_cooldowns[etype] < config.BROWSER_EVENT_COOLDOWN_SECONDS:
-            return {"ok": True, "logged": False, "message": "Debounced by cooldown"}
-        _browser_cooldowns[etype] = now
-    detail = payload.details.strip() or f"Browser telemetry ({payload.source})"
-    if payload.url:
-        detail = f"{detail} [{payload.url[:80]}]"
-    ev = events.add(session.session_id, etype, 1.0, detail)
-    pipeline.event_count += 1
-    summary = compute_trust_score(events.all(session.session_id), session.mode)
-    pipeline.status = {
-        **pipeline.status,
-        "risk_event_count": pipeline.event_count,
-        "trust_score": summary["score"],
-        "verdict": summary["verdict"],
-    }
+    if now - _browser_cooldowns[etype] < config.BROWSER_EVENT_COOLDOWN_SECONDS:
+        return {"ok": True, "logged": False, "message": "Debounced by cooldown"}
+    ev, summary = pipeline.record_event(session.session_id, etype, 1.0, BROWSER_EVENTS[etype])
+    _browser_cooldowns[etype] = now
     return {"ok": True, "logged": True, "event": ev, "trust_score": summary["score"], "verdict": summary["verdict"]}
 
 
@@ -258,7 +347,7 @@ def api_sessions():
     out = []
     for sid in sorted(grouped.keys(), reverse=True):
         evs = grouped[sid]
-        summary = compute_trust_score(evs, session.mode if sid == session.session_id else "interview")
+        summary = compute_trust_score(evs, session.mode if sid == session.session_id else evs[0].get("mode", "interview"))
         out.append({
             "session_id": sid,
             "event_count": len(evs),
@@ -276,7 +365,7 @@ def api_report(session_id: str, format: str = Query("json", pattern="^(json|csv|
     evs = events.all(session_id)
     if not evs and session_id != session.session_id:
         raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
-    mode = session.mode if session_id == session.session_id else "interview"
+    mode = session.mode if session_id == session.session_id else evs[0].get("mode", "interview")
     candidate = session.candidate_name if session_id == session.session_id else "Candidate"
     summary = compute_trust_score(evs, mode)
     report = {
@@ -325,23 +414,33 @@ def api_report(session_id: str, format: str = Query("json", pattern="^(json|csv|
 
 @app.post("/api/session/start", response_model=SessionResponse)
 def start_session(req: SessionStartRequest | None = Body(default=None)):
+    with _session_lock:
+        return _start_session(req)
+
+
+def _start_session(req):
     if session.active:
         return SessionResponse(
             ok=True, session_id=session.session_id,
             candidate_name=session.candidate_name, mode=session.mode,
             message="Session already active",
         )
+    if pipeline.thread is not None or pipeline.status["shutdown_pending"]:
+        raise HTTPException(status_code=409, detail="Retry stop before starting another session")
     cname = req.candidate_name if req else "Candidate"
     mode = req.mode if req else "interview"
+    number = events.reserve_session_number(session.counter)
+    previous = copy(session)
+    previous_status = pipeline.status
     try:
-        sid = session.start(candidate_name=cname, mode=mode)
-        with _browser_lock:
-            _browser_cooldowns.clear()
+        sid = session.start(candidate_name=cname, mode=mode, reserved_number=number)
+        _browser_cooldowns.clear()
         pipeline.start(sid)
     except Exception as exc:
-        session.stop()
-        log.error("Could not start session: %s", exc)
-        raise HTTPException(status_code=500, detail=str(exc))
+        session.__dict__.update(vars(previous))
+        pipeline.status = previous_status
+        log.error("Could not start session: %s", type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Session startup failed") from exc
     return SessionResponse(
         ok=True, session_id=sid,
         candidate_name=session.candidate_name, mode=session.mode,
@@ -351,11 +450,17 @@ def start_session(req: SessionStartRequest | None = Body(default=None)):
 
 @app.post("/api/session/stop", response_model=SessionResponse)
 def stop_session():
+    with _session_lock:
+        return _stop_session()
+
+
+def _stop_session():
     sid = session.session_id
     cname = session.candidate_name
     mode = session.mode
     session.stop()
-    pipeline.stop()
+    if not pipeline.stop():
+        raise HTTPException(status_code=503, detail="Shutdown pending. Retry stop.")
     return SessionResponse(ok=True, session_id=sid, candidate_name=cname, mode=mode, message="Session stopped")
 
 
@@ -363,7 +468,7 @@ def stop_session():
 def video_feed():
     def gen():
         while True:
-            jpg = pipeline.jpeg or PLACEHOLDER
+            jpg = (pipeline.jpeg if session.active else None) or PLACEHOLDER
             yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
             time.sleep(0.04)
     return StreamingResponse(gen(), media_type="multipart/x-mixed-replace; boundary=frame")
